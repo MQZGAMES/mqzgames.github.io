@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>RoboEco</title>
+<meta name="description" content="RoboEco: um rostinho de robô que escuta e repete o que o bebê fala, para incentivar a fala.">
+<meta name="theme-color" content="#02040c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RoboEco">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #02040c;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+    touch-action: none; overscroll-behavior: none;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #dff;
+  }
+  body {
+    background: radial-gradient(120% 90% at 50% 45%, #0a1a33 0%, #050b1c 45%, #02040c 100%);
+  }
+  #face { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  /* brilho de tela sutil, sem contorno de cabeça */
+  #scan {
+    position: fixed; inset: 0; pointer-events: none; opacity: .18;
+    background: repeating-linear-gradient(0deg, rgba(120,220,255,.06) 0 1px, transparent 1px 4px);
+  }
+  #start {
+    position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+    padding: 0 24px calc(48px + env(safe-area-inset-bottom)); gap: 12px; text-align: center;
+  }
+  #start button {
+    font: 800 1.35rem system-ui, sans-serif; color: #021018; background: #45f3ff;
+    border: 0; border-radius: 999px; padding: 18px 40px;
+    box-shadow: 0 0 24px #45f3ffaa, 0 0 60px #45f3ff55;
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  #start p { margin: 0; color: #8fb6c8; font-size: .9rem; max-width: 340px; line-height: 1.4; }
+  #err { color: #ff9db0 !important; }
+  @keyframes pulse { 50% { transform: scale(1.06); } }
+  #gear {
+    position: fixed; top: calc(8px + env(safe-area-inset-top)); right: 8px; width: 56px; height: 56px;
+    display: flex; align-items: center; justify-content: center; border-radius: 50%;
+    color: #45f3ff; opacity: .12; font-size: 22px;
+  }
+  #gear .ring { position: absolute; inset: 6px; border-radius: 50%; border: 3px solid #45f3ff; opacity: 0; transform: scale(.6); }
+  #gear.holding .ring { opacity: 1; transform: scale(1); transition: transform 1.2s linear, opacity .2s; }
+  #panel {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(92vw, 380px);
+    background: #0b1428f2; border: 1px solid #1d3a5a; border-radius: 18px; padding: 18px 18px 14px;
+    box-shadow: 0 10px 50px #000a; display: none;
+  }
+  #panel.open { display: block; }
+  #panel h2 { margin: 0 0 12px; font-size: 1.1rem; color: #45f3ff; }
+  #panel label { display: block; margin: 12px 0 4px; font-size: .9rem; color: #bfe; }
+  #panel input[type=range] { width: 100%; accent-color: #45f3ff; }
+  #panel .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  #panel small { color: #7c9bb0; display: block; line-height: 1.35; margin-top: 10px; }
+  #panel .btns { display: flex; gap: 8px; margin-top: 14px; }
+  #panel button { flex: 1; font: 700 .95rem system-ui; border: 0; border-radius: 10px; padding: 11px; background: #45f3ff; color: #021018; }
+  #panel button.sec { background: #1d3a5a; color: #dff; }
+  #meter { height: 8px; border-radius: 4px; background: #13243a; overflow: hidden; position: relative; margin-top: 6px; }
+  #meter i { position: absolute; left: 0; top: 0; bottom: 0; background: #45f3ff; width: 0; }
+  #meter b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #ff7ab8; }
+</style>
+</head>
+<body>
+<canvas id="face"></canvas>
+<div id="scan"></div>
+<div id="gear" aria-label="Ajustes (segure)"><span class="ring"></span>⚙</div>
+<div id="start">
+  <button id="go">Vamos conversar!</button>
+  <p>Toque e permita o microfone. O robô escuta e repete o que o bebê fala. O áudio fica só neste aparelho.</p>
+  <p id="err"></p>
+</div>
+<div id="panel" role="dialog" aria-label="Ajustes">
+  <h2>Ajustes (para o adulto)</h2>
+  <label for="sens">Sensibilidade do ouvido</label>
+  <input id="sens" type="range" min="0" max="100" step="1">
+  <div id="meter"><i></i><b></b></div>
+  <label for="pitch">Voz do robô (fina ⟷ normal)</label>
+  <input id="pitch" type="range" min="100" max="180" step="5">
+  <label for="vol">Volume</label>
+  <input id="vol" type="range" min="20" max="100" step="5">
+  <div class="row"><label for="robot">Efeito robótico</label><input id="robot" type="checkbox"></div>
+  <div class="row"><label for="caller">Chamar o bebê quando ficar quieto</label><input id="caller" type="checkbox"></div>
+  <small>Para abrir: segure a engrenagem no canto por 1 segundo. A barra mostra o som do microfone; a linha rosa é o ponto em que o robô começa a escutar.</small>
+  <div class="btns"><button class="sec" id="test">Testar voz</button><button id="close">Fechar</button></div>
+</div>
+
+<script>
+"use strict";
+// ============ Configurações ============
+const DEF = { sens: 55, pitch: 145, vol: 90, robot: true, caller: true };
+const cfg = Object.assign({}, DEF, JSON.parse(localStorage.getItem("roboeco") || "{}"));
+const saveCfg = () => localStorage.setItem("roboeco", JSON.stringify(cfg));
+
+// ============ Canvas e rosto ============
+const cv = document.getElementById("face");
+const ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1, U = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  U = Math.min(W, H * 0.8);
+}
+addEventListener("resize", resize); resize();
+
+const CYAN = "#45f3ff";
+// parâmetros atuais e alvos (unidades relativas a U)
+const P = {
+  eyeW: .2, eyeH: .27, eyeR: .45, happy: 0, eyeGap: .21, eyeY: -.08,
+  mouthW: .2, mouthOpen: 0, smile: .7, mouthY: .2,
+  brow: 0, browTilt: 0, blush: .25, tilt: 0, scale: 1, bright: 1, lookX: 0, lookY: 0,
+  wink: 0,
+};
+const T = Object.assign({}, P);
+const EXPR = {
+  idle:      { eyeW: .2,  eyeH: .27, happy: 0,  mouthW: .2,  mouthOpen: 0,   smile: .7,  brow: 0,    browTilt: 0,   blush: .25, tilt: 0,    bright: 1 },
+  listen:    { eyeW: .22, eyeH: .31, happy: 0,  mouthW: .11, mouthOpen: .02, smile: .35, brow: -.025, browTilt: .1, blush: .35, tilt: .09,  bright: 1 },
+  hearing:   { eyeW: .23, eyeH: .34, happy: 0,  mouthW: .12, mouthOpen: .07, smile: .25, brow: -.04, browTilt: .05, blush: .6,  tilt: .05,  bright: 1.1 },
+  speak:     { eyeW: .21, eyeH: .27, happy: 1,  mouthW: .24, mouthOpen: 0,   smile: .9,  brow: -.01, browTilt: 0,   blush: .55, tilt: 0,    bright: 1.05 },
+  surprise:  { eyeW: .25, eyeH: .38, happy: 0,  mouthW: .09, mouthOpen: .14, smile: 0,   brow: -.07, browTilt: 0,   blush: .3,  tilt: -.04, bright: 1.15 },
+  joy:       { eyeW: .21, eyeH: .27, happy: 1,  mouthW: .28, mouthOpen: .16, smile: 1,   brow: -.03, browTilt: 0,   blush: .9,  tilt: 0,    bright: 1.15 },
+  sleepy:    { eyeW: .22, eyeH: .035,happy: 0,  mouthW: .1,  mouthOpen: .015,smile: .2,  brow: .02,  browTilt: -.1, blush: .15, tilt: .05,  bright: .45 },
+  giggle:    { eyeW: .21, eyeH: .27, happy: 1,  mouthW: .26, mouthOpen: .14, smile: 1,   brow: -.04, browTilt: 0,   blush: 1,   tilt: 0,    bright: 1.15 },
+  call:      { eyeW: .22, eyeH: .3,  happy: 0,  mouthW: .16, mouthOpen: .05, smile: .8,  brow: -.04, browTilt: .12, blush: .5,  tilt: .12,  bright: 1.1 },
+};
+let exprName = "idle";
+function setExpr(n) { exprName = n; Object.assign(T, EXPR[n]); }
+setExpr("idle");
+
+// partículas (faíscas, notas, corações) quando o bebê fala
+const parts = [];
+const PCOL = ["#45f3ff", "#ff7ab8", "#ffd84a", "#8cff7a", "#b48cff"];
+function spawn(n, power) {
+  for (let i = 0; i < n; i++) {
+    const side = Math.random() < .5 ? -1 : 1; const a = (side < 0 ? Math.PI : 0) + (Math.random() - .5) * 1.4 - side * .3 * 0;
+    const sp = (.25 + Math.random() * .5) * (0.6 + power);
+    parts.push({
+      x: side * (.34 + Math.random() * .08), y: P.eyeY + (Math.random() - .3) * .3, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      life: 1, size: .012 + Math.random() * .022, col: PCOL[(Math.random() * PCOL.length) | 0],
+      kind: Math.random() < .25 ? 1 : Math.random() < .5 ? 2 : 0, rot: Math.random() * 6,
+    });
+  }
+  if (parts.length > 160) parts.splice(0, parts.length - 160);
+}
+
+let blinkT = 2 + Math.random() * 3, blink = 0, blinkDur = 0;
+let lookT = 1, bounce = 0, jiggle = 0, now = 0, mouthLive = 0, levelLive = 0;
+let touchLook = null, touchLookT = 0;
+
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+function drawEye(cx, cy, side, glow) {
+  const u = U;
+  const w = P.eyeW * u, closed = Math.max(blink, side > 0 ? P.wink : 0);
+  const h = Math.max(P.eyeH * u * (1 - closed), .025 * u);
+  const hap = P.happy;
+  ctx.save();
+  ctx.translate(cx + P.lookX * .05 * u, cy + P.lookY * .04 * u);
+  if (hap < .62) {
+    ctx.globalAlpha = Math.max(0, 1 - hap * 1.6);
+    rr(-w / 2, -h / 2, w, h, Math.min(w, h) * P.eyeR);
+    ctx.fill();
+    // brilho no olho
+    if (h > .1 * u) {
+      ctx.save(); ctx.shadowBlur = 0; ctx.fillStyle = "rgba(255,255,255,.85)";
+      ctx.beginPath(); ctx.arc(w * .2, -h * .22, w * .13, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(-w * .12, h * .15, w * .06, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+  }
+  if (hap > .02) {
+    // olho feliz "∩"
+    ctx.globalAlpha = Math.min(1, hap * 1.6);
+    ctx.lineWidth = .055 * u; ctx.lineCap = "round";
+    ctx.beginPath();
+    const r = w * .48;
+    ctx.arc(0, r * .35, r, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function draw(dt) {
+  const u = U;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H * .47;
+  const b = Math.sin(now * 2.1) * .006 * u; // flutuar
+  const bb = Math.sin(bounce * 18) * bounce * .03 * u;
+  const jg = Math.sin(now * 40) * jiggle * .012 * u;
+  ctx.save();
+  ctx.translate(cx + jg, cy + b - bb);
+  ctx.rotate(P.tilt * .5 + Math.sin(now * .9) * .015);
+  const sc = P.scale * (1 + levelLive * .06);
+  ctx.scale(sc, sc);
+
+  const glowA = Math.min(1, P.bright);
+  ctx.fillStyle = CYAN; ctx.strokeStyle = CYAN;
+  ctx.shadowColor = `rgba(69,243,255,${.85 * glowA})`;
+  ctx.shadowBlur = 26 * P.bright;
+  ctx.globalAlpha = 1;
+
+  // bochechas
+  if (P.blush > .02) {
+    ctx.save(); ctx.shadowBlur = 0;
+    for (const s of [-1, 1]) {
+      const gx = s * (P.eyeGap + .06) * u, gy = (P.eyeY + .16) * u;
+      const g = ctx.createRadialGradient(gx, gy, 0, gx, gy, .09 * u);
+      g.addColorStop(0, `rgba(255,110,170,${.55 * P.blush * glowA})`);
+      g.addColorStop(1, "rgba(255,110,170,0)");
+      ctx.fillStyle = g; ctx.fillRect(gx - .1 * u, gy - .1 * u, .2 * u, .2 * u);
+    }
+    ctx.restore();
+  }
+
+  ctx.globalAlpha = glowA;
+  // sobrancelhas
+  ctx.lineWidth = .035 * u; ctx.lineCap = "round";
+  for (const s of [-1, 1]) {
+    const bx = s * P.eyeGap * u + P.lookX * .03 * u;
+    const by = (P.eyeY - P.eyeH / 2 - .09 + P.brow) * u + P.lookY * .02 * u;
+    ctx.save(); ctx.translate(bx, by); ctx.rotate(-s * P.browTilt);
+    ctx.beginPath();
+    ctx.moveTo(-.08 * u, .015 * u); ctx.quadraticCurveTo(0, -.025 * u, .08 * u, .015 * u);
+    ctx.stroke(); ctx.restore();
+  }
+  // olhos
+  for (const s of [-1, 1]) drawEye(s * P.eyeGap * u, P.eyeY * u, s, glowA);
+
+  // boca
+  const mw = P.mouthW * u, my = P.mouthY * u;
+  const open = Math.max(0, P.mouthOpen + mouthLive);
+  const top = P.smile * .05 * u;           // curvatura do lábio de cima
+  const bot = top + P.smile * .06 * u + open * .42 * u;
+  ctx.globalAlpha = glowA;
+  ctx.lineWidth = .04 * u; ctx.lineJoin = "round"; ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(-mw / 2, my);
+  ctx.quadraticCurveTo(0, my + top * 2 - open * .08 * u, mw / 2, my);
+  if (open > .01) {
+    ctx.quadraticCurveTo(0, my + bot * 2, -mw / 2, my);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // língua
+    if (open > .07) {
+      ctx.save(); ctx.shadowBlur = 0; ctx.globalAlpha = Math.min(1, (open - .07) * 8) * .9;
+      ctx.beginPath();
+      ctx.moveTo(-mw / 2, my); ctx.quadraticCurveTo(0, my + top * 2 - open * .08 * u, mw / 2, my);
+      ctx.quadraticCurveTo(0, my + bot * 2, -mw / 2, my); ctx.closePath(); ctx.clip();
+      ctx.fillStyle = "#ff7ab8";
+      ctx.beginPath(); ctx.ellipse(0, my + bot * 1.05, mw * .28, open * .3 * u, 0, 0, 7); ctx.fill();
+      ctx.restore();
+    }
+  } else ctx.stroke();
+  ctx.restore();
+
+  // partículas
+  ctx.save(); ctx.translate(cx, cy);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    p.life -= dt * .7; if (p.life <= 0) { parts.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy -= .05 * dt; p.rot += dt * 2;
+    ctx.globalAlpha = Math.min(1, p.life * 1.5);
+    ctx.fillStyle = p.col; ctx.shadowColor = p.col; ctx.shadowBlur = 14;
+    const x = p.x * u, y = p.y * u, s = p.size * u;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(p.rot);
+    ctx.beginPath();
+    if (p.kind === 0) { // estrela
+      for (let k = 0; k < 10; k++) { const r = k % 2 ? s * .45 : s; const a = k * Math.PI / 5; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+    } else if (p.kind === 1) { // coração
+      ctx.moveTo(0, s * .9); ctx.bezierCurveTo(-s * 1.4, -s * .1, -s * .5, -s * 1.1, 0, -s * .35);
+      ctx.bezierCurveTo(s * .5, -s * 1.1, s * 1.4, -s * .1, 0, s * .9);
+    } else ctx.arc(0, 0, s * .6, 0, 7);
+    ctx.fill(); ctx.restore();
+  }
+  ctx.restore();
+}
+
+function animate(dt) {
+  now += dt;
+  const k = 1 - Math.exp(-dt * 9);
+  for (const key in T) P[key] += (T[key] - P[key]) * k;
+  // piscar
+  blinkT -= dt;
+  if (blinkT <= 0 && exprName !== "sleepy") {
+    blinkDur = .16; blinkT = 2.2 + Math.random() * 3.5;
+    if (Math.random() < .15) blinkT = .25; // piscada dupla
+  }
+  if (blinkDur > 0) { blinkDur -= dt; blink = Math.sin(Math.max(0, blinkDur) / .16 * Math.PI); } else blink = 0;
+  // olhar em volta
+  lookT -= dt;
+  if (touchLookT > 0) { touchLookT -= dt; T.lookX = touchLook.x; T.lookY = touchLook.y; }
+  else if (lookT <= 0) {
+    lookT = 1.2 + Math.random() * 2.5;
+    const wander = exprName === "idle" || exprName === "call" ? 1 : .35;
+    T.lookX = (Math.random() * 2 - 1) * wander; T.lookY = (Math.random() * 2 - 1) * .6 * wander;
+  }
+  bounce = Math.max(0, bounce - dt * 1.4);
+  jiggle = Math.max(0, jiggle - dt * 1.5);
+  if (exprName === "sleepy") T.bright = .4 + Math.sin(now * 1.2) * .08;
+  draw(dt);
+}
+
+let last = performance.now();
+function loop(t) {
+  const dt = Math.min(.05, (t - last) / 1000); last = t;
+  try { tick(dt); } catch (e) { console.error(e); }
+  animate(dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ============ Áudio ============
+let ac = null, sr = 48000, micStream = null, outGain, outAn, fxIn, tremGain, tremDepth, anBuf;
+const BLOCK = 1024;
+const blocks = [];              // blocos recebidos do microfone, processados no tick
+const PRE_N = 14;               // ~300 ms de pré-gravação
+const pre = [];
+let noise = 0.004;              // piso de ruído adaptativo (RMS)
+let echoK = 0.6;                // razão eco/saída aprendida
+let state = "off";              // off | listen | rec | speak | react
+let stateT = 0;
+let rec = [], recAbove = 0, recSilence = 0, recLen = 0, startHits = 0, interruptHits = 0;
+let queue = [];                 // áudios ainda não falados (Float32Array)
+let src = null, srcBuf = null, srcStart = 0, srcRate = 1.45;
+let quietT = 0, reactT = 0, reactNext = "listen";
+const MAX_QUEUE_S = 25, MAX_REC_S = 12, END_SIL_S = .85, MIN_REC_S = .3;
+
+function thr() {
+  // sens 0..100 -> fator 6..1.6 sobre o ruído; mínimo absoluto também cai
+  const f = 6 - cfg.sens / 100 * 4.4;
+  const minAbs = 0.02 - cfg.sens / 100 * 0.016;
+  return Math.max(noise * f, minAbs);
+}
+
+const WORKLET = `
+class Cap extends AudioWorkletProcessor {
+  constructor(){ super(); this.b = new Float32Array(${BLOCK}); this.i = 0; }
+  process(inputs){
+    const ch = inputs[0] && inputs[0][0];
+    if (ch) for (let k = 0; k < ch.length; k++) { this.b[this.i++] = ch[k]; if (this.i === ${BLOCK}) { this.port.postMessage(this.b.slice(0)); this.i = 0; } }
+    return true;
+  }
+}
+registerProcessor("cap", Cap);`;
+
+async function startAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  ac = new AC({ latencyHint: "interactive" });
+  sr = ac.sampleRate;
+  if (ac.state !== "running") await ac.resume();
+  try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch {}
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true, channelCount: 1 },
+  });
+  const micSrc = ac.createMediaStreamSource(micStream);
+  const sink = ac.createGain(); sink.gain.value = 0; sink.connect(ac.destination);
+  let ok = false;
+  if (ac.audioWorklet) {
+    try {
+      const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
+      await ac.audioWorklet.addModule(url);
+      const node = new AudioWorkletNode(ac, "cap", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
+      node.port.onmessage = (e) => blocks.push(e.data);
+      micSrc.connect(node); node.connect(sink); ok = true;
+    } catch (e) { console.warn("worklet falhou, usando ScriptProcessor", e); }
+  }
+  if (!ok) {
+    const sp = ac.createScriptProcessor(BLOCK, 1, 1);
+    sp.onaudioprocess = (e) => blocks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    micSrc.connect(sp); sp.connect(sink);
+  }
+  // cadeia de saída: voz -> realce -> tremolo robótico -> volume -> analisador -> alto-falante
+  fxIn = ac.createBiquadFilter(); fxIn.type = "highpass"; fxIn.frequency.value = 140;
+  const pk = ac.createBiquadFilter(); pk.type = "peaking"; pk.frequency.value = 2800; pk.gain.value = 5; pk.Q.value = .8;
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -26; comp.ratio.value = 6; comp.knee.value = 10;
+  tremGain = ac.createGain(); tremGain.gain.value = 1;
+  const lfo = ac.createOscillator(); lfo.frequency.value = 38;
+  tremDepth = ac.createGain(); tremDepth.gain.value = cfg.robot ? .32 : 0;
+  lfo.connect(tremDepth); tremDepth.connect(tremGain.gain); lfo.start();
+  const makeup = ac.createGain(); makeup.gain.value = 2.2;
+  outGain = ac.createGain(); outGain.gain.value = cfg.vol / 100;
+  outAn = ac.createAnalyser(); outAn.fftSize = 512; anBuf = new Float32Array(outAn.fftSize);
+  fxIn.connect(pk); pk.connect(comp); comp.connect(makeup); makeup.connect(tremGain); tremGain.connect(outGain); outGain.connect(outAn); outAn.connect(ac.destination);
+  // canal de efeitos sonoros (bips) direto no volume
+  setState("listen");
+}
+
+function rms(b) { let s = 0; for (let i = 0; i < b.length; i++) s += b[i] * b[i]; return Math.sqrt(s / b.length); }
+function outLevel() {
+  if (!outAn) return 0;
+  outAn.getFloatTimeDomainData(anBuf); return rms(anBuf);
+}
+
+function setState(s) {
+  state = s; stateT = 0;
+  if (s === "listen") setExpr(quietT > 120 ? "sleepy" : "listen");
+  if (s === "rec") setExpr("hearing");
+  if (s === "speak") setExpr("speak");
+}
+
+function queueSeconds() { return queue.reduce((a, b) => a + b.length, 0) / sr; }
+function pushQueue(chunks) {
+  let n = 0; for (const c of chunks) n += c.length;
+  const a = new Float32Array(n); let o = 0; for (const c of chunks) { a.set(c, o); o += c.length; }
+  // fade curto nas bordas para não estalar
+  const f = Math.min(256, n >> 2); for (let i = 0; i < f; i++) { a[i] *= i / f; a[n - 1 - i] *= i / f; }
+  queue.push(a);
+  while (queueSeconds() > MAX_QUEUE_S && queue.length > 1) queue.shift();
+}
+
+function startSpeaking() {
+  if (!queue.length) { setState("listen"); return; }
+  let n = 0; for (const q of queue) n += q.length;
+  const gapN = Math.round(sr * .18);
+  const data = new Float32Array(n + gapN * (queue.length - 1));
+  let o = 0; for (const q of queue) { data.set(q, o); o += q.length + gapN; }
+  // normaliza o volume da fala do bebê
+  let peak = 0; for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
+  const g = peak > 0 ? Math.min(8, .9 / peak) : 1;
+  srcBuf = ac.createBuffer(1, data.length, sr);
+  const ch = srcBuf.getChannelData(0); for (let i = 0; i < data.length; i++) ch[i] = data[i] * g;
+  srcBuf._gain = g;
+  queue = [];
+  src = ac.createBufferSource(); src.buffer = srcBuf;
+  srcRate = cfg.pitch / 100; src.playbackRate.value = srcRate;
+  src.connect(fxIn);
+  srcStart = ac.currentTime + .08;
+  const mySrc = src;
+  src.onended = () => { if (src === mySrc && state === "speak") finishSpeaking(); };
+  blip([880, 1320], .07, .12);
+  src.start(srcStart);
+  interruptHits = 0;
+  setState("speak");
+}
+
+function finishSpeaking() {
+  src = null; srcBuf = null;
+  react("joy", 1.3, "listen");
+  bounce = 1;
+  if (Math.random() < .6) giggleSound(.12);
+}
+
+function interrupt() {
+  // para na hora e guarda o resto do que ainda ia falar
+  if (src && srcBuf) {
+    const played = Math.max(0, (ac.currentTime - srcStart) * srcRate * sr - sr * .25); // volta 0,25 s
+    const rest = srcBuf.getChannelData(0).subarray(Math.min(srcBuf.length, Math.floor(played)));
+    const g = srcBuf._gain || 1;
+    if (rest.length > sr * .25) { const r = new Float32Array(rest.length); for (let i = 0; i < r.length; i++) r[i] = rest[i] / g; queue.unshift(r); }
+    try { src.onended = null; src.stop(); } catch {}
+  }
+  src = null; srcBuf = null;
+  setExpr("surprise"); jiggle = .6;
+  beginRec();
+  state = "rec"; stateT = 0;
+  setTimeout(() => { if (state === "rec") setExpr("hearing"); }, 450);
+}
+
+function beginRec() {
+  rec = pre.slice(); recLen = rec.reduce((a, b) => a + b.length, 0); recAbove = 0; recSilence = 0;
+}
+
+function react(expr, secs, next) {
+  setExpr(expr); state = "react"; reactT = secs; reactNext = next; stateT = 0;
+}
+
+// sons sintetizados
+function blip(freqs, dur, vol) {
+  if (!ac) return;
+  let t = ac.currentTime;
+  for (const f of freqs) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 1.25, t + dur);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * cfg.vol / 100, t + .01); g.gain.exponentialRampToValueAtTime(.001, t + dur);
+    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + .02); t += dur * .9;
+  }
+}
+function giggleSound(vol) {
+  if (!ac) return;
+  let t = ac.currentTime + .02;
+  const n = 4 + (Math.random() * 3 | 0);
+  for (let i = 0; i < n; i++) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    const f = 700 + Math.random() * 300 - i * 40;
+    o.type = "triangle"; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 1.6, t + .05); o.frequency.exponentialRampToValueAtTime(f * .9, t + .09);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * cfg.vol / 100, t + .012); g.gain.exponentialRampToValueAtTime(.001, t + .1);
+    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + .12); t += .11;
+  }
+}
+function callSound() {
+  // "bi-bu-bi?" curioso para chamar o bebê
+  if (!ac) return;
+  const seq = [[660, .12], [990, .12], [740, .1], [1180, .2]];
+  let t = ac.currentTime + .02;
+  for (const [f, d] of seq) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(f, t); o.frequency.linearRampToValueAtTime(f * (d > .15 ? 1.35 : 1.05), t + d);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.16 * cfg.vol / 100, t + .015); g.gain.exponentialRampToValueAtTime(.001, t + d);
+    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + d + .02); t += d + .04;
+  }
+}
+
+let callCooldown = 18, uiLevel = 0;
+// ============ Máquina de estados (por bloco de áudio) ============
+function tick(dt) {
+  stateT += dt;
+  if (state === "react") {
+    reactT -= dt;
+    if (reactT <= 0) { setState(reactNext); }
+  }
+  let lvlMax = 0;
+  while (blocks.length) {
+    const b = blocks.shift();
+    const r = rms(b);
+    lvlMax = Math.max(lvlMax, r);
+    pre.push(b); if (pre.length > PRE_N) pre.shift();
+    const th = thr();
+    if (state === "listen" || state === "react") {
+      // aprende o ruído de fundo só quando está quieto
+      if (r < th) noise += (r - noise) * (r < noise ? .05 : .01);
+      if (state === "listen" && stateT > .45 && r > th) { if (++startHits >= 2) { beginRec(); state = "rec"; stateT = 0; setExpr("hearing"); quietT = 0; startHits = 0; } }
+      else startHits = 0;
+    } else if (state === "rec") {
+      rec.push(b); recLen += b.length;
+      if (r > th * .8) { recSilence = 0; recAbove += b.length / sr; } else recSilence += b.length / sr;
+      if (recSilence > END_SIL_S || recLen / sr > MAX_REC_S) {
+        const tail = Math.max(0, Math.floor((recSilence - .25) * sr / BLOCK));
+        const chunks = rec.slice(0, rec.length - tail);
+        if (recAbove >= MIN_REC_S * .6 || queue.length) {
+          if (recAbove >= MIN_REC_S * .6) pushQueue(chunks);
+          react("listen", .25, "speakNow");
+        } else { setState("listen"); }
+        rec = [];
+      }
+    } else if (state === "speak") {
+      const o = outLevel();
+      if (o > .02 && stateT > .3) { const ratio = r / o; if (ratio < echoK * 3) echoK += (ratio - echoK) * .02; }
+      const need = Math.max(th * 2.2, o * echoK * 2.2 + th);
+      if (stateT > .35 && r > need) { if (++interruptHits >= 4) { interrupt(); interruptHits = 0; } }
+      else interruptHits = Math.max(0, interruptHits - 1);
+    }
+  }
+  if (state === "speakNow") startSpeaking();
+
+  // vida do rosto
+  const th = thr();
+  const lv = Math.min(1, Math.max(0, (lvlMax - th) / (th * 6)));
+  uiLevel = lvlMax;
+  if (state === "rec") {
+    levelLive += (lv - levelLive) * .3;
+    T.eyeH = EXPR.hearing.eyeH + lv * .06; T.mouthOpen = .05 + lv * .1;
+    if (lv > .05 && Math.random() < lv * .7) spawn(1 + (lv * 1.5 | 0), lv);
+  } else levelLive *= .85;
+  if (state === "speak") {
+    const o = outLevel();
+    const m = Math.min(.14, o * .9);
+    mouthLive += (m - mouthLive) * .5;
+    T.happy = 1; T.eyeH = .27;
+  } else mouthLive *= .8;
+
+  // incentivo quando o bebê fica quieto
+  if (state === "listen") {
+    quietT += dt; callCooldown -= dt;
+    if (quietT > 120 && exprName !== "sleepy") setExpr("sleepy");
+    else if (cfg.caller && callCooldown <= 0 && quietT < 120) {
+      callCooldown = 14 + Math.random() * 10;
+      callSound(); react("call", 1.6, "listen"); bounce = .7;
+      if (Math.random() < .5) { T.wink = 1; setTimeout(() => (T.wink = 0), 350); }
+    }
+  }
+  if (state === "rec" || state === "speak") callCooldown = 10 + Math.random() * 6;
+  updateMeter();
+}
+
+// ============ Toques: cócegas e olhar ============
+let pressT = null;
+cv.addEventListener("pointerdown", (e) => {
+  const x = (e.clientX - W / 2) / (W / 2), y = (e.clientY - H * .47) / (H / 2);
+  touchLook = { x: Math.max(-1, Math.min(1, x * 1.6)), y: Math.max(-1, Math.min(1, y * 1.6)) }; touchLookT = 1.2;
+  if (!ac || state === "off") return;
+  quietT = 0;
+  if (state === "listen" || state === "react") {
+    react("giggle", 1.1, "listen"); jiggle = 1; bounce = .6; giggleSound(.16);
+    spawn(8, .6);
+  }
+});
+
+// ============ Início ============
+const startEl = document.getElementById("start"), errEl = document.getElementById("err");
+document.getElementById("go").addEventListener("click", async () => {
+  errEl.textContent = "";
+  try {
+    await startAudio();
+    startEl.style.display = "none";
+    react("joy", 1.2, "listen"); bounce = 1; giggleSound(.14);
+    keepAwake();
+    try { await document.documentElement.requestFullscreen?.(); } catch {}
+  } catch (e) {
+    console.error(e);
+    errEl.textContent = e && e.name === "NotAllowedError"
+      ? "O microfone foi bloqueado. Libere o microfone para este site nos ajustes do navegador e toque de novo."
+      : "Não consegui ligar o microfone neste aparelho (" + (e && e.name || e) + ").";
+  }
+});
+
+let wake = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (!ac) return;
+  if (document.hidden) {
+    if (src) { try { src.onended = null; src.stop(); } catch {} src = null; }
+    queue = []; rec = []; setState("listen");
+  } else {
+    ac.resume(); keepAwake(); quietT = 0; react("joy", 1, "listen");
+  }
+});
+
+// ============ Ajustes (toque longo na engrenagem) ============
+const gear = document.getElementById("gear"), panel = document.getElementById("panel");
+let holdTimer = null;
+gear.addEventListener("pointerdown", (e) => {
+  e.stopPropagation(); gear.classList.add("holding");
+  holdTimer = setTimeout(() => { gear.classList.remove("holding"); openPanel(); }, 1200);
+});
+for (const ev of ["pointerup", "pointerleave", "pointercancel"]) gear.addEventListener(ev, () => { clearTimeout(holdTimer); gear.classList.remove("holding"); });
+const $ = (id) => document.getElementById(id);
+function openPanel() {
+  $("sens").value = cfg.sens; $("pitch").value = cfg.pitch; $("vol").value = cfg.vol;
+  $("robot").checked = cfg.robot; $("caller").checked = cfg.caller;
+  panel.classList.add("open");
+}
+$("sens").oninput = (e) => { cfg.sens = +e.target.value; saveCfg(); };
+$("pitch").oninput = (e) => { cfg.pitch = +e.target.value; saveCfg(); };
+$("vol").oninput = (e) => { cfg.vol = +e.target.value; saveCfg(); if (outGain) outGain.gain.value = cfg.vol / 100; };
+$("robot").onchange = (e) => { cfg.robot = e.target.checked; saveCfg(); if (tremDepth) tremDepth.gain.value = cfg.robot ? .32 : 0; };
+$("caller").onchange = (e) => { cfg.caller = e.target.checked; saveCfg(); };
+$("close").onclick = () => panel.classList.remove("open");
+$("test").onclick = () => {
+  if (!ac) return;
+  // "olá" sintético curto para conferir volume e efeito
+  const n = Math.floor(sr * .6), a = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const t = i / sr; const f = 220 + 80 * Math.sin(t * 9); a[i] = Math.sin(2 * Math.PI * f * t) * .3 * Math.sin(Math.PI * t / .6) + Math.sin(4 * Math.PI * f * t) * .12; }
+  if (src) { try { src.onended = null; src.stop(); } catch {} }
+  queue = [a]; startSpeaking();
+};
+panel.addEventListener("pointerdown", (e) => e.stopPropagation());
+function updateMeter() {
+  if (!panel.classList.contains("open")) return;
+  const scale = (v) => Math.min(100, Math.sqrt(v / .2) * 100);
+  panel.querySelector("#meter i").style.width = scale(uiLevel) + "%";
+  panel.querySelector("#meter b").style.left = scale(thr()) + "%";
+}
+
+// bloqueia zoom por gesto no iOS
+["gesturestart", "gesturechange", "gestureend"].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
+document.addEventListener("contextmenu", (e) => e.preventDefault());
+// para testes automatizados
+window.__robo = { get state() { return state; }, get queue() { return queue.length; }, get expr() { return exprName; } };
+</script>
+</body>
+</html>
