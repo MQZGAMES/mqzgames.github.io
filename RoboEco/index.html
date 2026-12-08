@@ -329,17 +329,18 @@ requestAnimationFrame(loop);
 let ac = null, sr = 48000, micStream = null, outGain, outAn, fxIn, tremGain, tremDepth, anBuf;
 const BLOCK = 1024;
 const blocks = [];              // blocos recebidos do microfone, processados no tick
-const PRE_N = 14;               // ~300 ms de pré-gravação
+const PRE_N = 24;               // ~500 ms de pré-gravação
 const pre = [];
 let noise = 0.004;              // piso de ruído adaptativo (RMS)
-let echoK = 0.6;                // razão eco/saída aprendida
+let echoK = 0.25;               // razão eco/saída aprendida
 let state = "off";              // off | listen | rec | speak | react
 let stateT = 0;
 let rec = [], recAbove = 0, recSilence = 0, recLen = 0, startHits = 0, interruptHits = 0;
 let queue = [];                 // áudios ainda não falados (Float32Array)
 let src = null, srcBuf = null, srcStart = 0, srcRate = 1.45;
 let quietT = 0, reactT = 0, reactNext = "listen";
-const MAX_QUEUE_S = 25, MAX_REC_S = 12, END_SIL_S = .85, MIN_REC_S = .3;
+const MAX_QUEUE_S = 240, MAX_REC_S = 60, END_SIL_S = .85, MIN_SPEECH_S = .12;
+let outHold = 0;                // eco recente da própria voz (decai devagar)
 
 function thr() {
   // sens 0..100 -> fator 6..1.6 sobre o ruído; mínimo absoluto também cai
@@ -456,8 +457,8 @@ function finishSpeaking() {
   if (Math.random() < .6) giggleSound(.12);
 }
 
-function interrupt() {
-  // para na hora e guarda o resto do que ainda ia falar
+function pauseSpeaking() {
+  // para na hora e guarda o resto do que ainda ia falar (nada se perde)
   if (src && srcBuf) {
     const played = Math.max(0, (ac.currentTime - srcStart) * srcRate * sr - sr * .25); // volta 0,25 s
     const rest = srcBuf.getChannelData(0).subarray(Math.min(srcBuf.length, Math.floor(played)));
@@ -466,6 +467,10 @@ function interrupt() {
     try { src.onended = null; src.stop(); } catch {}
   }
   src = null; srcBuf = null;
+}
+
+function interrupt() {
+  pauseSpeaking();
   setExpr("surprise"); jiggle = .6;
   beginRec();
   state = "rec"; stateT = 0;
@@ -473,7 +478,9 @@ function interrupt() {
 }
 
 function beginRec() {
-  rec = pre.slice(); recLen = rec.reduce((a, b) => a + b.length, 0); recAbove = 0; recSilence = 0;
+  rec = pre.slice(); recLen = rec.reduce((a, b) => a + b.length, 0); recSilence = 0;
+  const th = thr() * .8; recAbove = 0;
+  for (const b of rec) if (rms(b) > th) recAbove += b.length / sr;
 }
 
 function react(expr, secs, next) {
@@ -488,7 +495,7 @@ function blip(freqs, dur, vol) {
     const o = ac.createOscillator(), g = ac.createGain();
     o.type = "sine"; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 1.25, t + dur);
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * cfg.vol / 100, t + .01); g.gain.exponentialRampToValueAtTime(.001, t + dur);
-    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + .02); t += dur * .9;
+    o.connect(g); g.connect(outAn || ac.destination); o.start(t); o.stop(t + dur + .02); t += dur * .9;
   }
 }
 function giggleSound(vol) {
@@ -500,7 +507,7 @@ function giggleSound(vol) {
     const f = 700 + Math.random() * 300 - i * 40;
     o.type = "triangle"; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 1.6, t + .05); o.frequency.exponentialRampToValueAtTime(f * .9, t + .09);
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * cfg.vol / 100, t + .012); g.gain.exponentialRampToValueAtTime(.001, t + .1);
-    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + .12); t += .11;
+    o.connect(g); g.connect(outAn || ac.destination); o.start(t); o.stop(t + .12); t += .11;
   }
 }
 function callSound() {
@@ -512,7 +519,7 @@ function callSound() {
     const o = ac.createOscillator(), g = ac.createGain();
     o.type = "sine"; o.frequency.setValueAtTime(f, t); o.frequency.linearRampToValueAtTime(f * (d > .15 ? 1.35 : 1.05), t + d);
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.16 * cfg.vol / 100, t + .015); g.gain.exponentialRampToValueAtTime(.001, t + d);
-    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + d + .02); t += d + .04;
+    o.connect(g); g.connect(outAn || ac.destination); o.start(t); o.stop(t + d + .02); t += d + .04;
   }
 }
 
@@ -525,6 +532,7 @@ function tick(dt) {
     if (reactT <= 0) { setState(reactNext); }
   }
   let lvlMax = 0;
+  outHold = Math.max(outLevel(), outHold * Math.exp(-dt / .12));
   while (blocks.length) {
     const b = blocks.shift();
     const r = rms(b);
@@ -534,7 +542,8 @@ function tick(dt) {
     if (state === "listen" || state === "react") {
       // aprende o ruído de fundo só quando está quieto
       if (r < th) noise += (r - noise) * (r < noise ? .05 : .01);
-      if (state === "listen" && stateT > .45 && r > th) { if (++startHits >= 2) { beginRec(); state = "rec"; stateT = 0; setExpr("hearing"); quietT = 0; startHits = 0; } }
+      const need = th + outHold * echoK * 2.2;
+      if (r > need) { if (++startHits >= 2) { beginRec(); state = "rec"; stateT = 0; setExpr("hearing"); quietT = 0; startHits = 0; } }
       else startHits = 0;
     } else if (state === "rec") {
       rec.push(b); recLen += b.length;
@@ -542,21 +551,22 @@ function tick(dt) {
       if (recSilence > END_SIL_S || recLen / sr > MAX_REC_S) {
         const tail = Math.max(0, Math.floor((recSilence - .25) * sr / BLOCK));
         const chunks = rec.slice(0, rec.length - tail);
-        if (recAbove >= MIN_REC_S * .6 || queue.length) {
-          if (recAbove >= MIN_REC_S * .6) pushQueue(chunks);
+        if (recAbove >= MIN_SPEECH_S || queue.length) {
+          if (recAbove >= MIN_SPEECH_S) pushQueue(chunks);
           react("listen", .25, "speakNow");
         } else { setState("listen"); }
         rec = [];
       }
     } else if (state === "speak") {
       const o = outLevel();
-      if (o > .02 && stateT > .3) { const ratio = r / o; if (ratio < echoK * 3) echoK += (ratio - echoK) * .02; }
+      if (o > .02 && stateT > .3) { const ratio = r / o; if (ratio < echoK * 3) echoK += (ratio - echoK) * (ratio < echoK ? .06 : .02); }
       const need = Math.max(th * 2.2, o * echoK * 2.2 + th);
-      if (stateT > .35 && r > need) { if (++interruptHits >= 4) { interrupt(); interruptHits = 0; } }
+      if (stateT > .12 && r > need) { if (++interruptHits >= 4) { interrupt(); interruptHits = 0; } }
       else interruptHits = Math.max(0, interruptHits - 1);
     }
   }
-  if (state === "speakNow") startSpeaking();
+  // nunca fica parado com fala pendente: se ouviu algo, responde
+  if (state === "speakNow" || (state === "listen" && queue.length)) startSpeaking();
 
   // vida do rosto
   const th = thr();
@@ -626,8 +636,9 @@ async function keepAwake() {
 document.addEventListener("visibilitychange", () => {
   if (!ac) return;
   if (document.hidden) {
-    if (src) { try { src.onended = null; src.stop(); } catch {} src = null; }
-    queue = []; rec = []; setState("listen");
+    pauseSpeaking();
+    if (state === "rec" && recAbove >= MIN_SPEECH_S) pushQueue(rec);
+    rec = []; setState("listen");
   } else {
     ac.resume(); keepAwake(); quietT = 0; react("joy", 1, "listen");
   }
