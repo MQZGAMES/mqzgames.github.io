@@ -85,11 +85,8 @@
   <label for="sens">Sensibilidade do ouvido</label>
   <input id="sens" type="range" min="0" max="100" step="1">
   <div id="meter"><i></i><b></b></div>
-  <label for="pitch">Tom da voz do robô (grave ⟷ fino)</label>
-  <input id="pitch" type="range" min="100" max="180" step="5">
   <label for="vol">Volume</label>
   <input id="vol" type="range" min="20" max="100" step="5">
-  <div class="row"><label for="robot">Efeito robótico</label><input id="robot" type="checkbox"></div>
   <div class="row"><label for="caller">Chamar o bebê quando ficar quieto</label><input id="caller" type="checkbox"></div>
   <small>Para abrir: segure a engrenagem no canto por 1 segundo. A barra mostra o som do microfone; a linha rosa é o ponto em que o robô começa a escutar.</small>
   <div class="btns"><button class="sec" id="test">Testar voz</button><button id="close">Fechar</button></div>
@@ -98,7 +95,7 @@
 <script>
 "use strict";
 // ============ Configurações ============
-const DEF = { sens: 55, pitch: 145, vol: 90, robot: true, caller: true };
+const DEF = { sens: 55, vol: 90, caller: true };
 const cfg = Object.assign({}, DEF, JSON.parse(localStorage.getItem("roboeco") || "{}"));
 const saveCfg = () => localStorage.setItem("roboeco", JSON.stringify(cfg));
 
@@ -326,7 +323,7 @@ function loop(t) {
 requestAnimationFrame(loop);
 
 // ============ Áudio ============
-let ac = null, sr = 48000, micStream = null, outGain, outAn, fxIn, tremGain, tremDepth, anBuf;
+let ac = null, sr = 48000, micStream = null, outGain, outAn, anBuf;
 const BLOCK = 1024;
 const blocks = [];              // blocos recebidos do microfone, processados no tick
 const PRE_N = 24;               // ~500 ms de pré-gravação
@@ -363,7 +360,7 @@ registerProcessor("cap", Cap);`;
 async function startAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
   ac = new AC({ latencyHint: "interactive" });
-  sr = ac.sampleRate; VR = sr / 2;
+  sr = ac.sampleRate; VR = sr;
   if (ac.state !== "running") await ac.resume();
   try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch {}
   micStream = await navigator.mediaDevices.getUserMedia({
@@ -386,18 +383,10 @@ async function startAudio() {
     sp.onaudioprocess = (e) => blocks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
     micSrc.connect(sp); sp.connect(sink);
   }
-  // cadeia de saída: voz -> realce -> tremolo robótico -> volume -> analisador -> alto-falante
-  fxIn = ac.createBiquadFilter(); fxIn.type = "highpass"; fxIn.frequency.value = 140;
-  const pk = ac.createBiquadFilter(); pk.type = "peaking"; pk.frequency.value = 2800; pk.gain.value = 5; pk.Q.value = .8;
-  const comp = ac.createDynamicsCompressor(); comp.threshold.value = -26; comp.ratio.value = 6; comp.knee.value = 10;
-  tremGain = ac.createGain(); tremGain.gain.value = 1;
-  const lfo = ac.createOscillator(); lfo.frequency.value = 38;
-  tremDepth = ac.createGain(); tremDepth.gain.value = cfg.robot ? .2 : 0;
-  lfo.connect(tremDepth); tremDepth.connect(tremGain.gain); lfo.start();
-  const makeup = ac.createGain(); makeup.gain.value = 2.2;
+  // saída natural, sem efeitos: voz -> volume -> analisador (boca e filtro de eco) -> alto-falante
   outGain = ac.createGain(); outGain.gain.value = cfg.vol / 100;
   outAn = ac.createAnalyser(); outAn.fftSize = 512; anBuf = new Float32Array(outAn.fftSize);
-  fxIn.connect(pk); pk.connect(comp); comp.connect(makeup); makeup.connect(tremGain); tremGain.connect(outGain); outGain.connect(outAn); outAn.connect(ac.destination);
+  outGain.connect(outAn); outAn.connect(ac.destination);
   // canal de efeitos sonoros (bips) direto no volume
   setState("listen");
 }
@@ -416,103 +405,13 @@ function setState(s) {
 }
 
 
-// ============ Voz própria do robô ============
-// Analisa a fala (volume, entonação, vogais/consoantes) a cada 10 ms e recria tudo com
-// a voz fixa do robô: vocoder LPC com excitação sintética no tom do robô. A voz é sempre
-// a mesma, quem quer que fale; só o jeito de falar (ritmo, melodia, sílabas) é imitado.
-let VR = 24000;                 // taxa da voz sintetizada (sr / 2)
-function robotBaseF0() { return cfg.pitch * 2.2; }
-function robotVoice(x) {
-  const D = 2, vr = sr / D, n = Math.floor(x.length / D);
-  const y = new Float32Array(n);
-  for (let i = 0; i < n; i++) { const j = i * D; y[i] = .25 * (x[j - 1] || 0) + .5 * x[j] + .25 * (x[j + 1] || 0); }
-  // sinal a ~8 kHz para achar o tom
-  const PD = Math.max(1, Math.round(sr / 8000)), pr = sr / PD, zn = Math.floor(x.length / PD);
-  const z = new Float32Array(zn);
-  for (let i = 0; i < zn; i++) { let a = 0; for (let k = 0; k < PD; k++) a += x[i * PD + k]; z[i] = a / PD; }
-  const hop = Math.round(vr * .01), win = hop * 3, nf = Math.ceil(n / hop) + 1, ORD = 20;
-  const w = new Float32Array(win); let wsum = 0;
-  for (let i = 0; i < win; i++) { w[i] = .54 - .46 * Math.cos(2 * Math.PI * i / (win - 1)); wsum += w[i] * w[i]; }
-  const K = new Float32Array(nf * ORD), G = new Float32Array(nf), F0 = new Float32Array(nf), V = new Float32Array(nf);
-  const fr = new Float32Array(win), r = new Float64Array(ORD + 1), a = new Float64Array(ORD + 1), t = new Float64Array(ORD + 1);
-  const gate = thr() * .6;
-  const M = Math.round(pr * .035), lmin = Math.floor(pr / 900), lmax = Math.ceil(pr / 75);
-  let lastPitch = 0, lastVoiced = 0;
-  for (let f = 0; f < nf; f++) {
-    const s0 = f * hop - (win >> 1);
-    let e = 0;
-    for (let k = 0; k < win; k++) { const v = y[s0 + k] || 0; e += v * v; fr[k] = v * w[k]; }
-    e = Math.sqrt(e / win);
-    for (let l = 0; l <= ORD; l++) { let acc = 0; for (let k = l; k < win; k++) acc += fr[k] * fr[k - l]; r[l] = acc; }
-    r[0] = r[0] * 1.0005 + 1e-10;
-    // Levinson-Durbin -> coeficientes de reflexão
-    a.fill(0); a[0] = 1; let err = r[0];
-    for (let i = 1; i <= ORD; i++) {
-      let acc = r[i]; for (let j = 1; j < i; j++) acc += a[j] * r[i - j];
-      let k = -acc / err; k = Math.max(-.995, Math.min(.995, k));
-      t.set(a); for (let j = 1; j < i; j++) a[j] = t[j] + k * t[i - j];
-      a[i] = k; K[f * ORD + i - 1] = k; err *= 1 - k * k;
-    }
-    G[f] = e < gate ? 0 : Math.sqrt(Math.max(err, 0) / wsum);
-    // tom (autocorrelação normalizada), a cada 2 quadros
-    if (G[f] > 0 && (f % 2 === 0 || !lastPitch)) {
-      const c0 = Math.round(f * hop * D / PD) - (M >> 1);
-      let best = 0, bestL = 0;
-      for (let L = lmin; L <= lmax; L++) {
-        let num = 0, e1 = 0, e2 = 0;
-        for (let i = 0; i < M; i++) { const u = z[c0 + i] || 0, v = z[c0 + i + L] || 0; num += u * v; e1 += u * u; e2 += v * v; }
-        const c = num / Math.sqrt(e1 * e2 + 1e-12);
-        if (c > best) { best = c; bestL = L; }
-      }
-      lastVoiced = best > .5 ? 1 : 0; lastPitch = best > .5 ? pr / bestL : 0;
-    } else if (!G[f]) { lastVoiced = 0; lastPitch = 0; }
-    V[f] = lastVoiced; F0[f] = lastPitch;
-  }
-  // mediana de 5 para tirar saltos de oitava
-  const voicedF = []; const F0s = new Float32Array(nf);
-  for (let f = 0; f < nf; f++) {
-    if (!V[f]) continue;
-    const win5 = []; for (let d = -2; d <= 2; d++) if (V[f + d]) win5.push(F0[f + d]);
-    win5.sort((p, q) => p - q); F0s[f] = win5[win5.length >> 1]; voicedF.push(F0s[f]);
-  }
-  voicedF.sort((p, q) => p - q);
-  const med = voicedF.length ? voicedF[voicedF.length >> 1] : 0;
-  const base = robotBaseF0();
-  // melodia do bebê, centrada no tom do robô
-  const RF = new Float32Array(nf); let hold = base;
-  for (let f = 0; f < nf; f++) {
-    if (V[f] && med) hold = base * Math.min(1.7, Math.max(.6, Math.pow(F0s[f] / med, .6)));
-    RF[f] = hold;
-  }
-  // síntese: pulsos no tom do robô (sons vozeados) ou sopro (consoantes) -> filtro do trato vocal
-  const out = new Float32Array(n), bs = new Float64Array(ORD + 1), kk = new Float64Array(ORD);
-  let phase = 0, vs = 0;
-  for (let f = 0; f < nf - 1; f++) {
-    for (let i = 0; i < hop; i++) {
-      const idx = f * hop + i; if (idx >= n) break;
-      const q = i / hop;
-      for (let j = 0; j < ORD; j++) kk[j] = K[f * ORD + j] * (1 - q) + K[(f + 1) * ORD + j] * q;
-      const g = G[f] * (1 - q) + G[f + 1] * q;
-      const f0 = RF[f] * (1 - q) + RF[f + 1] * q;
-      vs += ((V[f] ? 1 : 0) - vs) * .02;
-      phase += f0 / vr;
-      let pulse = 0; if (phase >= 1) { phase -= 1; pulse = Math.sqrt(vr / f0); }
-      const noise = (Math.random() * 2 - 1) * 1.732;
-      let ff = g * (vs * pulse + (1 - vs) * noise + vs * .06 * noise);
-      for (let j = ORD; j >= 1; j--) { ff -= kk[j - 1] * bs[j - 1]; bs[j] = kk[j - 1] * ff + bs[j - 1]; }
-      bs[0] = ff;
-      out[idx] = ff;
-    }
-  }
-  // tira picos absurdos (instabilidade) sem afetar o resto
-  for (let i = 0; i < n; i++) if (!(Math.abs(out[i]) < 4)) out[i] = 0;
-  return out;
-}
+// a fala é repetida exatamente como foi gravada (mesmo tom e velocidade)
+let VR = 48000;
 function queueSeconds() { return queue.reduce((a, b) => a + b.length, 0) / VR; }
 function pushQueue(chunks) {
   let n = 0; for (const c of chunks) n += c.length;
   const raw = new Float32Array(n); let o = 0; for (const c of chunks) { raw.set(c, o); o += c.length; }
-  const a = robotVoice(raw); n = a.length;
+  const a = raw;
   // fade curto nas bordas para não estalar
   const f = Math.min(128, n >> 2); for (let i = 0; i < f; i++) { a[i] *= i / f; a[n - 1 - i] *= i / f; }
   queue.push(a);
@@ -527,14 +426,14 @@ function startSpeaking() {
   let o = 0; for (const q of queue) { data.set(q, o); o += q.length + gapN; }
   // normaliza o volume da fala do bebê
   let peak = 0; for (let i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]));
-  const g = peak > 0 ? Math.min(8, .9 / peak) : 1;
+  const g = peak > 0 ? Math.min(6, .9 / peak) : 1;
   srcBuf = ac.createBuffer(1, data.length, VR);
   const ch = srcBuf.getChannelData(0); for (let i = 0; i < data.length; i++) ch[i] = data[i] * g;
   srcBuf._gain = g;
   queue = [];
   src = ac.createBufferSource(); src.buffer = srcBuf;
   srcRate = 1;
-  src.connect(fxIn);
+  src.connect(outGain);
   srcStart = ac.currentTime + .08;
   const mySrc = src;
   src.onended = () => { if (src === mySrc && state === "speak") finishSpeaking(); };
@@ -748,14 +647,12 @@ gear.addEventListener("pointerdown", (e) => {
 for (const ev of ["pointerup", "pointerleave", "pointercancel"]) gear.addEventListener(ev, () => { clearTimeout(holdTimer); gear.classList.remove("holding"); });
 const $ = (id) => document.getElementById(id);
 function openPanel() {
-  $("sens").value = cfg.sens; $("pitch").value = cfg.pitch; $("vol").value = cfg.vol;
-  $("robot").checked = cfg.robot; $("caller").checked = cfg.caller;
+  $("sens").value = cfg.sens; $("vol").value = cfg.vol;
+  $("caller").checked = cfg.caller;
   panel.classList.add("open");
 }
 $("sens").oninput = (e) => { cfg.sens = +e.target.value; saveCfg(); };
-$("pitch").oninput = (e) => { cfg.pitch = +e.target.value; saveCfg(); };
 $("vol").oninput = (e) => { cfg.vol = +e.target.value; saveCfg(); if (outGain) outGain.gain.value = cfg.vol / 100; };
-$("robot").onchange = (e) => { cfg.robot = e.target.checked; saveCfg(); if (tremDepth) tremDepth.gain.value = cfg.robot ? .2 : 0; };
 $("caller").onchange = (e) => { cfg.caller = e.target.checked; saveCfg(); };
 $("close").onclick = () => panel.classList.remove("open");
 $("test").onclick = () => {
@@ -778,7 +675,7 @@ function updateMeter() {
 ["gesturestart", "gesturechange", "gestureend"].forEach((ev) => document.addEventListener(ev, (e) => e.preventDefault(), { passive: false }));
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 // para testes automatizados
-window.__robo = { voice: (x) => robotVoice(x), get sr() { return sr; }, get state() { return state; }, get queue() { return queue.length; }, get expr() { return exprName; } };
+window.__robo = { get sr() { return sr; }, get state() { return state; }, get queue() { return queue.length; }, get expr() { return exprName; } };
 </script>
 </body>
 </html>
